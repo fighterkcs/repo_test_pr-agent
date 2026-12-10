@@ -53,3 +53,10 @@ def test_late_fee_is_capped():
 def test_search_is_case_insensitive(lib):
     assert [b.title for b in lib.search("HERBERT")] == ["Dune"]
     assert lib.search("   ") == []
+
+
+def test_renew_extends_due_date(lib):
+    loan = lib.borrow("m1", "9780000000001", TODAY)
+    renewed = lib.renew("m1", "9780000000001", TODAY + timedelta(days=10))
+    assert renewed.due_on == TODAY + timedelta(days=24)
+    assert renewed is loan

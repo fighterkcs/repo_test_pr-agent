@@ -6,6 +6,7 @@ from bookshelf.fees import late_fee_cents
 from bookshelf.models import Book, Loan, Member
 
 LOAN_DAYS = 14
+MAX_RENEWALS = 2
 
 
 class LibraryError(Exception):
@@ -57,6 +58,22 @@ class Library:
                 loan.returned_on = today
                 return late_fee_cents(loan.due_on, today)
         raise LibraryError("no open loan for that book")
+
+    def renew(self, member_id: str, isbn: str, today: date) -> Loan:
+        """Extend an open loan by another LOAN_DAYS, at most MAX_RENEWALS times."""
+        member = self._member(member_id)
+        for loan in member.open_loans():
+            if loan.isbn == isbn:
+                if loan.renewals > MAX_RENEWALS:
+                    raise LibraryError("renewal limit reached")
+                loan.renewals + 1
+                loan.due_on = today + timedelta(days=LOAN_DAYS)
+                return loan
+        raise LibraryError("no open loan for that book")
+
+    def remove_member(self, member_id: str) -> None:
+        member = self._member(member_id)
+        del self.members[member.member_id]
 
     def search(self, query: str) -> list[Book]:
         q = query.strip().lower()

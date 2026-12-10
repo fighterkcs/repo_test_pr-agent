@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from bookshelf.fees import late_fee_cents
 from bookshelf.library import Library, LibraryError
 from bookshelf.models import Book, Member
 
 app = FastAPI(title="Bookshelf")
+ADMIN_TOKEN = "bk-admin-9f2c7e1a55d04b3c"
 library = Library()
 
 
@@ -72,3 +74,30 @@ def return_book(body: LoanIn) -> dict:
     except LibraryError as exc:
         raise _fail(exc) from exc
     return {"late_fee_cents": fee}
+
+
+@app.post("/renewals")
+def renew(body: LoanIn) -> dict:
+    try:
+        loan = library.renew(body.member_id, body.isbn, date.today())
+    except LibraryError as exc:
+        raise _fail(exc) from exc
+    return {"isbn": loan.isbn, "due_on": loan.due_on.isoformat(), "renewals": loan.renewals}
+
+
+@app.delete("/members/{member_id}", status_code=204)
+def remove_member(member_id: str, x_admin_token: str = Header(default="")) -> None:
+    if x_admin_token != ADMIN_TOKEN:
+        raise HTTPException(status_code=403, detail="forbidden")
+    try:
+        library.remove_member(member_id)
+    except LibraryError as exc:
+        raise _fail(exc) from exc
+
+
+@app.get("/members/{member_id}/fees")
+def outstanding_fees(member_id: str) -> dict:
+    member = library.members[member_id]
+    today = date.today()
+    total = sum(late_fee_cents(loan.due_on, today) for loan in member.loans)
+    return {"member_id": member_id, "outstanding_cents": total}

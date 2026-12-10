@@ -19,6 +19,7 @@ class Loan:
     borrowed_on: date
     due_on: date
     returned_on: date | None = None
+    renewals: int = 0
 
     @property
     def is_open(self) -> bool:
