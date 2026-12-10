@@ -1,0 +1,116 @@
+# PR-REQ Gate 3 verifier (optional). Copy to .github/workflows/ai-pr-verify.yml in the TARGET repository.
+#
+# Usage: PR-REQ dispatches this workflow (workflow_dispatch) for high/critical findings that carry a patch.
+#   - The GitHub App needs the "Actions: write" permission to dispatch; without it PR-REQ degrades to
+#     "syntax & lint verified" labels and never claims "tests pass".
+#   - Step names "Decode and apply patch" and "Run tests" are load-bearing: PR-REQ treats a failure there as a
+#     real patch failure; any other failing step (checkout, install, "No tests found") is inconclusive.
+#   - Actions below use version tags; for production pin them to full commit SHAs (e.g. actions/checkout@<sha> # v4).
+#   - The workflow has NO secrets and read-only contents access. It checks out the PR head SHA without
+#     persisting credentials, applies the patch (git apply --check, then apply), installs dependencies with
+#     npm/composer scripts disabled (pip has no such switch: sdist builds may run code, so wheels only), and runs the project's tests under a timeout.
+#   - Fork/untrusted code only ever runs here, on GitHub's runners, never on the PR-REQ host.
+name: ai-pr-verify
+run-name: "ai-pr-verify ${{ inputs.head_sha }} ${{ inputs.nonce }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      patch_b64:
+        description: Base64 unified diff to verify
+        required: true
+      head_sha:
+        description: PR head commit SHA
+        required: true
+      language:
+        description: python | javascript | typescript | tsx | php
+        required: true
+      nonce:
+        description: Correlation id (set by PR-REQ)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.head_sha }}
+          persist-credentials: false
+
+      - name: Decode and apply patch
+        env:
+          PATCH_B64: ${{ inputs.patch_b64 }}
+        run: |
+          printf '%s' "$PATCH_B64" | base64 -d > "$RUNNER_TEMP/pr.patch"
+          git apply --check "$RUNNER_TEMP/pr.patch"
+          git apply "$RUNNER_TEMP/pr.patch"
+
+      - name: Set up Python
+        if: inputs.language == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up Node
+        if: inputs.language == 'javascript' || inputs.language == 'typescript' || inputs.language == 'tsx'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Set up PHP
+        if: inputs.language == 'php'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          tools: composer
+
+      - name: Install dependencies (scripts disabled)
+        env:
+          LANGUAGE: ${{ inputs.language }}
+        run: |
+          case "$LANGUAGE" in
+            python)
+              if [ -f requirements.txt ]; then pip install --only-binary=:all: -r requirements.txt; fi
+              pip install --only-binary=:all: pytest
+              ;;
+            javascript|typescript|tsx)
+              if [ -f package-lock.json ]; then npm ci --ignore-scripts; else npm install --ignore-scripts; fi
+              ;;
+            php)
+              composer install --no-scripts --no-interaction --prefer-dist
+              ;;
+          esac
+
+      - name: Run tests
+        id: tests
+        timeout-minutes: 8
+        env:
+          LANGUAGE: ${{ inputs.language }}
+        run: |
+          set +e
+          no_tests() { echo "no_tests=true" >> "$GITHUB_OUTPUT"; echo "No tests were run"; exit 0; }
+          case "$LANGUAGE" in
+            python)
+              timeout 450 python -m pytest -q; rc=$?
+              if [ $rc -eq 5 ]; then no_tests; fi
+              exit $rc ;;
+            javascript|typescript|tsx)
+              if node -e "const p=require('./package.json');process.exit(p.scripts&&p.scripts.test?0:1)"; then
+                timeout 450 npm test; exit $?
+              else no_tests; fi ;;
+            php)
+              if [ -x vendor/bin/phpunit ]; then timeout 450 vendor/bin/phpunit; exit $?; else no_tests; fi ;;
+            *) no_tests ;;
+          esac
+
+      # Distinct failing step so PR-REQ never reports "tests pass" when nothing ran (Gate 3 maps it to unavailable).
+      - name: No tests found
+        if: steps.tests.outputs.no_tests == 'true'
+        run: |
+          echo "No tests were collected; failing so this run is never reported as 'tests pass'."
+          exit 1
